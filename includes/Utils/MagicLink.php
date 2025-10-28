@@ -6,11 +6,18 @@ if (!defined('ABSPATH'))
  * Helpers sin namespaces. Prefijo ml_*
  */
 
+function ml_now()
+{
+    // Permite sobreescribir "ahora" (testing, cron) vía filter
+    $now = time();
+    return apply_filters('ml_now', $now);
+}
+
 function ml_current_url()
 {
     $scheme = is_ssl() ? 'https://' : 'http://';
-    $host = $_SERVER['HTTP_HOST'];
-    $uri = $_SERVER['REQUEST_URI'];
+    $host = isset($_SERVER['HTTP_HOST']) ? $_SERVER['HTTP_HOST'] : '';
+    $uri = isset($_SERVER['REQUEST_URI']) ? $_SERVER['REQUEST_URI'] : '';
     return $scheme . $host . $uri;
 }
 
@@ -19,7 +26,6 @@ function ml_normalize_url($url)
     $url = trim($url);
     if ($url === '')
         return '';
-    // Normalización mínima
     return $url;
 }
 
@@ -57,6 +63,30 @@ function ml_find_magic_link_by_token($token)
     return false;
 }
 
+function ml_get_expiration($post_id)
+{
+    $exp = get_post_meta($post_id, '_magic_expires_at', true);
+    return $exp ? intval($exp) : 0; // timestamp (segundos UNIX) o 0 si no se definió
+}
+
+function ml_is_magic_link_expired($post_id)
+{
+    $exp = ml_get_expiration($post_id);
+    if (!$exp)
+        return false; // si no hay exp guardada, se considera sin vencimiento
+    return (ml_now() >= $exp);
+}
+
+function ml_delete_token_cookie()
+{
+    $path = defined('COOKIEPATH') ? COOKIEPATH : '/';
+    $past = time() - DAY_IN_SECONDS;
+    setcookie('mltk', '', $past, $path, COOKIE_DOMAIN, is_ssl(), true);
+    if (defined('SITECOOKIEPATH') && SITECOOKIEPATH !== $path) {
+        setcookie('mltk', '', $past, SITECOOKIEPATH, COOKIE_DOMAIN, is_ssl(), true);
+    }
+}
+
 function ml_can_access()
 {
     if (is_user_logged_in())
@@ -64,7 +94,12 @@ function ml_can_access()
     $token = ml_detect_request_token();
     if ($token === '')
         return false;
-    return (bool) ml_find_magic_link_by_token($token);
+    $post = ml_find_magic_link_by_token($token);
+    if (!$post)
+        return false;
+    if (ml_is_magic_link_expired($post->ID))
+        return false;
+    return true;
 }
 
 function ml_require_access($args = array())
@@ -81,6 +116,7 @@ function ml_require_access($args = array())
     $post = $token ? ml_find_magic_link_by_token($token) : false;
 
     if (!$post) {
+        do_action('ml_on_unauthorized', $token);
         wp_die(
             'No tienes permiso para acceder a este recurso. (401 Unauthorized)',
             'Acceso No Autorizado',
@@ -89,13 +125,31 @@ function ml_require_access($args = array())
         exit;
     }
 
-    // Setea cookie si no existe (para mantener sesión por token)
-    if (!isset($_COOKIE['mltk'])) {
+    if (ml_is_magic_link_expired($post->ID)) {
+        do_action('ml_on_expired', $post, $token, ml_now(), ml_get_expiration($post->ID));
+        if (apply_filters('ml_clear_cookie_on_expired', true, $post, $token)) {
+            ml_delete_token_cookie();
+        }
+        $expired_redirect = apply_filters('ml_redirect_when_expired', '', $post, $token);
+        if (!empty($expired_redirect)) {
+            wp_safe_redirect($expired_redirect);
+            exit;
+        }
+        wp_die(
+            'Este enlace ha vencido. (410 Gone)',
+            'Enlace vencido',
+            array('response' => 410, 'back_link' => true)
+        );
+        exit;
+    }
+
+    // Setear cookie si procede
+    if (apply_filters('ml_should_set_cookie', true, $post, $token)) {
         $ttl = apply_filters('ml_token_cookie_ttl', 60 * 60 * 24 * 30);
         $path = defined('COOKIEPATH') ? COOKIEPATH : '/';
-        setcookie('mltk', $token, time() + $ttl, $path, COOKIE_DOMAIN, is_ssl(), true);
+        setcookie('mltk', $token, ml_now() + $ttl, $path, COOKIE_DOMAIN, is_ssl(), true);
         if (defined('SITECOOKIEPATH') && SITECOOKIEPATH !== $path) {
-            setcookie('mltk', $token, time() + $ttl, SITECOOKIEPATH, COOKIE_DOMAIN, is_ssl(), true);
+            setcookie('mltk', $token, ml_now() + $ttl, SITECOOKIEPATH, COOKIE_DOMAIN, is_ssl(), true);
         }
     }
 
@@ -103,8 +157,8 @@ function ml_require_access($args = array())
         $dest = get_post_meta($post->ID, '_magic_redirect', true);
         if ($dest) {
             $here = ml_current_url();
-            // Si quieres obligar a que se navegue por el redirect exacto
             if (trailingslashit(ml_normalize_url($here)) !== trailingslashit(ml_normalize_url($dest))) {
+                $dest = apply_filters('ml_redirect_url', $dest, $post, $token);
                 wp_safe_redirect($dest);
                 exit;
             }
