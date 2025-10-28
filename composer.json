@@ -1,0 +1,40 @@
+{
+  "name": "inspenet/magic-links",
+  "description": "Links de referidos",
+  "type": "library",
+  "license": "proprietary",
+  "require": {
+    "php": "^8.0"
+  },
+  "autoload": {
+    "psr-4": {
+      "MagicLinks\\": "includes/"
+    },
+    "files": [
+      "includes/Shortcodes/SecureAccess.php"
+    ]
+  },
+  "config": {
+    "optimize-autoloader": true,
+    "sort-packages": true
+  },
+  "scripts": {
+    "post-install-cmd": [
+      "@dump-autoload-message"
+    ],
+    "post-update-cmd": [
+      "@dump-autoload-message"
+    ],
+    "dump-autoload-message": [
+      "php -r \"echo 'Autoload generado. Asegúrate de requerir vendor/autoload.php desde el plugin si existe.' . PHP_EOL;\""
+    ]
+  },
+  "suggest": {
+    "ext-gd": "Recomendado para procesar imágenes en Dompdf",
+    "ext-mbstring": "Necesario para manejo de UTF-8 en Dompdf",
+    "ext-dom": "Requerido por Dompdf"
+  },
+  "minimum-stability": "stable",
+  "prefer-stable": true
+}
+
