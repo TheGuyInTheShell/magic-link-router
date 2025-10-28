@@ -1,301 +1,138 @@
 <?php
-namespace MagicLinks\Utils;
-
 if (!defined('ABSPATH'))
     exit;
 
-/** --------------------------
- * Value Object del Magic Link
- * -------------------------- */
-final class MagicLink
-{
-    public int $post_id;
-    public string $token;
-    public int $user_id;
-    public string $redirect_url;
-    /** @var array<string,mixed> */
-    public array $payload;
+/**
+ * Helpers sin namespaces. Prefijo ml_*
+ */
 
-    /**
-     * @param array<string,mixed> $payload
-     */
-    public function __construct(int $post_id, string $token, int $user_id, string $redirect_url, array $payload = [])
-    {
-        $this->post_id = $post_id;
-        $this->token = $token;
-        $this->user_id = $user_id;
-        $this->redirect_url = $redirect_url;
-        $this->payload = $payload;
-    }
+function ml_current_url()
+{
+    $scheme = is_ssl() ? 'https://' : 'http://';
+    $host = $_SERVER['HTTP_HOST'];
+    $uri = $_SERVER['REQUEST_URI'];
+    return $scheme . $host . $uri;
 }
 
-/** --------------------------
- * Repositorio
- * -------------------------- */
-interface MagicLinkRepositoryInterface
+function ml_normalize_url($url)
 {
-    public function findByToken(string $token): ?MagicLink;
+    $url = trim($url);
+    if ($url === '')
+        return '';
+    // Normalización mínima
+    return $url;
 }
 
-final class WordPressMagicLinkRepository implements MagicLinkRepositoryInterface
+function ml_detect_request_token()
 {
-    private string $cpt = 'magic_link';
-    private string $metaToken = '_magic_token';
-    private string $metaUser = '_magic_user_id';
-    private string $metaRedirect = '_magic_redirect_url';
-    private string $metaPayload = '_magic_payload_kv';
-
-    public function findByToken(string $token): ?MagicLink
-    {
-        if ($token === '')
-            return null;
-
-        $ids = get_posts([
-            'post_type' => $this->cpt,
-            'post_status' => 'any',
-            'posts_per_page' => 1,
-            'no_found_rows' => true,
-            'fields' => 'ids',
-            'meta_query' => [
-                ['key' => $this->metaToken, 'value' => $token, 'compare' => '=']
-            ]
-        ]);
-        if (!$ids)
-            return null;
-
-        $post_id = (int) $ids[0];
-        $user_id = (int) get_post_meta($post_id, $this->metaUser, true);
-        $redirect = (string) get_post_meta($post_id, $this->metaRedirect, true);
-
-        $payload = [];
-        $raw = (string) get_post_meta($post_id, $this->metaPayload, true);
-        if ($raw !== '') {
-            $dec = json_decode($raw, true);
-            if (json_last_error() === JSON_ERROR_NONE && is_array($dec)) {
-                $payload = ['pairs' => $dec];
-            }
-        }
-
-        return new MagicLink($post_id, $token, max(0, $user_id), esc_url_raw($redirect), $payload);
-    }
+    if (isset($_GET['mltk']))
+        return sanitize_text_field($_GET['mltk']);
+    if (isset($_COOKIE['mltk']))
+        return sanitize_text_field($_COOKIE['mltk']);
+    return '';
 }
 
-/** --------------------------
- * Proveedor de token
- * -------------------------- */
-interface TokenProviderInterface
+function ml_find_magic_link_by_token($token)
 {
-    /** @param array<string,mixed> $request */
-    public function detectToken(array $request): ?string;
+    if ($token === '')
+        return false;
+
+    $q = new WP_Query(array(
+        'post_type' => 'magic_link',
+        'post_status' => array('publish', 'draft', 'pending', 'private'),
+        'posts_per_page' => 1,
+        'meta_query' => array(
+            array(
+                'key' => '_magic_token',
+                'value' => $token,
+            )
+        ),
+        'no_found_rows' => true,
+        'fields' => 'all',
+    ));
+
+    if ($q->have_posts()) {
+        return $q->posts[0];
+    }
+    return false;
 }
 
-final class RequestTokenProvider implements TokenProviderInterface
+function ml_can_access()
 {
-    public function detectToken(array $request): ?string
-    {
-        // Prioriza cookie
-        $cookie_name = apply_filters('magic/token_cookie_name', 'magic_tk');
-        if (!empty($_COOKIE[$cookie_name])) {
-            $v = sanitize_text_field((string) $_COOKIE[$cookie_name]);
-            if ($v !== '')
-                return $v;
-        }
-        foreach (['tk', 'ffq_tk', 'ffq_token', 'token'] as $k) {
-            if (!empty($request[$k])) {
-                $val = sanitize_text_field(is_string($request[$k]) ? $request[$k] : (string) $request[$k]);
-                if ($val !== '')
-                    return $val;
-            }
-        }
-        return null;
-    }
+    if (is_user_logged_in())
+        return true;
+    $token = ml_detect_request_token();
+    if ($token === '')
+        return false;
+    return (bool) ml_find_magic_link_by_token($token);
 }
 
-/** --------------------------
- * Servicio de dominio
- * -------------------------- */
-final class MagicLinkUtils
+function ml_require_access($args = array())
 {
-    private MagicLinkRepositoryInterface $repo;
-    private TokenProviderInterface $tokenProvider;
+    $defaults = array(
+        'enforce_redirect' => false,
+    );
+    $args = wp_parse_args($args, $defaults);
 
-    public function __construct(
-        ?MagicLinkRepositoryInterface $repo = null,
-        ?TokenProviderInterface $tokenProvider = null
-    ) {
-        $this->repo = $repo ?: new WordPressMagicLinkRepository();
-        $this->tokenProvider = $tokenProvider ?: new RequestTokenProvider();
-    }
+    if (is_user_logged_in())
+        return true;
 
-    public function getUserIdByToken(string $token): int
-    {
-        $ml = $this->repo->findByToken($token);
-        return $ml ? $ml->user_id : 0;
-    }
+    $token = ml_detect_request_token();
+    $post = $token ? ml_find_magic_link_by_token($token) : false;
 
-    public function resolveUserForCurrentRequest(): int
-    {
-        if (is_user_logged_in())
-            return (int) get_current_user_id();
-        $tk = $this->tokenProvider->detectToken($_REQUEST ?? []);
-        if ($tk)
-            return $this->getUserIdByToken($tk);
-        return 0;
-    }
-}
-
-/** --------------------------
- * Helpers globales (BC)
- * -------------------------- */
-namespace {
-    if (!defined('ABSPATH'))
+    if (!$post) {
+        wp_die(
+            'No tienes permiso para acceder a este recurso. (401 Unauthorized)',
+            'Acceso No Autorizado',
+            array('response' => 401, 'back_link' => true)
+        );
         exit;
+    }
 
-    // Token (cookie o request)
-    if (!function_exists('magic_detect_request_token')) {
-        function magic_detect_request_token(): ?string
-        {
-            $p = new \MagicLinks\Utils\RequestTokenProvider();
-            return $p->detectToken($_REQUEST ?? []);
+    // Setea cookie si no existe (para mantener sesión por token)
+    if (!isset($_COOKIE['mltk'])) {
+        $ttl = apply_filters('ml_token_cookie_ttl', 60 * 60 * 24 * 30);
+        $path = defined('COOKIEPATH') ? COOKIEPATH : '/';
+        setcookie('mltk', $token, time() + $ttl, $path, COOKIE_DOMAIN, is_ssl(), true);
+        if (defined('SITECOOKIEPATH') && SITECOOKIEPATH !== $path) {
+            setcookie('mltk', $token, time() + $ttl, SITECOOKIEPATH, COOKIE_DOMAIN, is_ssl(), true);
         }
     }
 
-    // User por token
-    if (!function_exists('magic_user_by_token')) {
-        function magic_user_by_token(string $token): int
-        {
-            $svc = new \MagicLinks\Utils\MagicLinkUtils();
-            return $svc->getUserIdByToken($token);
-        }
-    }
-
-    // Resolver usuario actual (login o token)
-    if (!function_exists('magic_resolve_user')) {
-        function magic_resolve_user(): int
-        {
-            if (is_user_logged_in())
-                return (int) get_current_user_id();
-            $svc = new \MagicLinks\Utils\MagicLinkUtils();
-            return $svc->resolveUserForCurrentRequest();
-        }
-    }
-
-    // Normalizador URL
-    if (!function_exists('magic_normalize_url')) {
-        function magic_normalize_url(string $url): string
-        {
-            if ($url === '')
-                return '';
-            $p = wp_parse_url($url);
-            if (!$p || empty($p['host']))
-                return '';
-            $scheme = isset($p['scheme']) ? strtolower($p['scheme']) : (is_ssl() ? 'https' : 'http');
-            $host = strtolower($p['host']);
-            $path = isset($p['path']) ? rtrim($p['path'], '/') : '';
-            if ($path === '')
-                $path = '/';
-            return "{$scheme}://{$host}{$path}";
-        }
-    }
-
-    // URL actual
-    if (!function_exists('magic_current_url')) {
-        function magic_current_url(): string
-        {
-            $scheme = is_ssl() ? 'https' : 'http';
-            $host = $_SERVER['HTTP_HOST'] ?? '';
-            $uri = $_SERVER['REQUEST_URI'] ?? '/';
-            return esc_url_raw("{$scheme}://{$host}{$uri}");
-        }
-    }
-
-    // Validez del token
-    if (!function_exists('magic_resolve_token_valid')) {
-        function magic_resolve_token_valid(): bool
-        {
-            $token = magic_detect_request_token();
-            if (!$token)
-                return false;
-
-            $repo = new \MagicLinks\Utils\WordPressMagicLinkRepository();
-            $link = $repo->findByToken($token);
-
-            return (bool) apply_filters('magic/token_valid', (bool) $link, $link);
-        }
-    }
-
-    /**
-     * API: puede_usar? (semipúblico)
-     * @param array{enforce_redirect?:bool} $args
-     * @return array{allowed:bool, reason:string, ctx:array<string,mixed>}
-     */
-    if (!function_exists('magic_can_access')) {
-        function magic_can_access(array $args = []): array
-        {
-            $enforce = !empty($args['enforce_redirect']);
-            $allowed = (is_user_logged_in() || magic_resolve_token_valid());
-            $ctx = [
-                'enforce' => $enforce,
-                'from_redirect' => false,
-                'to_redirect' => false,
-                'redirect' => '',
-                'referer' => '',
-                'current' => ''
-            ];
-
-            if ($allowed && $enforce) {
-                $redirect_url = '';
-                $token = magic_detect_request_token();
-
-                if ($token) {
-                    $repo = new \MagicLinks\Utils\WordPressMagicLinkRepository();
-                    $ml = $repo->findByToken($token);
-                    if ($ml && !empty($ml->redirect_url))
-                        $redirect_url = (string) $ml->redirect_url;
-                }
-
-                if ($redirect_url) {
-                    $norm_redirect = magic_normalize_url($redirect_url);
-                    $norm_referer = magic_normalize_url((string) wp_get_raw_referer());
-                    $norm_current = magic_normalize_url(magic_current_url());
-
-                    $from_redirect = ($norm_redirect && $norm_referer && $norm_redirect === $norm_referer);
-                    $to_redirect = ($norm_redirect && $norm_current && $norm_redirect === $norm_current);
-
-                    $ctx = array_merge($ctx, [
-                        'redirect' => $norm_redirect,
-                        'referer' => $norm_referer,
-                        'current' => $norm_current,
-                        'from_redirect' => $from_redirect,
-                        'to_redirect' => $to_redirect
-                    ]);
-
-                    if (!($from_redirect || $to_redirect)) {
-                        $allowed = false;
-                    }
-
-                    do_action('magic/redirect_context_checked', $allowed, $ctx);
-                }
-            }
-
-            return ['allowed' => (bool) $allowed, 'reason' => $allowed ? 'ok' : 'unauthorized', 'ctx' => $ctx];
-        }
-    }
-
-    // Enforcer (401) usable fuera de shortcode
-    if (!function_exists('magic_require_access')) {
-        function magic_require_access(array $args = [])
-        {
-            $res = magic_can_access($args);
-            if (!$res['allowed']) {
-                wp_die(
-                    'No tienes permiso para acceder a este recurso. (401 Unauthorized)',
-                    'Acceso No Autorizado',
-                    ['response' => 401, 'back_link' => true]
-                );
+    if (!empty($args['enforce_redirect'])) {
+        $dest = get_post_meta($post->ID, '_magic_redirect', true);
+        if ($dest) {
+            $here = ml_current_url();
+            // Si quieres obligar a que se navegue por el redirect exacto
+            if (trailingslashit(ml_normalize_url($here)) !== trailingslashit(ml_normalize_url($dest))) {
+                wp_safe_redirect($dest);
                 exit;
             }
-            return true;
         }
     }
+    return true;
+}
+
+/**
+ * Añade query args a una URL sin perder los existentes.
+ */
+function ml_add_query_arg_preserving($url, $args)
+{
+    $parts = wp_parse_url($url);
+    $query = array();
+    if (isset($parts['query'])) {
+        parse_str($parts['query'], $query);
+    }
+    foreach ($args as $k => $v) {
+        $query[$k] = $v;
+    }
+    $base = (isset($parts['scheme']) ? $parts['scheme'] . '://' : '') .
+        (isset($parts['host']) ? $parts['host'] : '') .
+        (isset($parts['path']) ? $parts['path'] : '');
+    $q = http_build_query($query);
+    if (!empty($q))
+        $base .= '?' . $q;
+    if (isset($parts['fragment']))
+        $base .= '#' . $parts['fragment'];
+    return $base;
 }

@@ -8,6 +8,7 @@ $baseDir = dirname($vendorDir);
 return array(
     'Composer\\InstalledVersions' => $vendorDir . '/composer/InstalledVersions.php',
     'MagicLinks\\Admin\\MagicLinksCPT' => $baseDir . '/includes/Admin/MagicLinksCPT.php',
+    'MagicLinks\\Plugin' => $baseDir . '/includes/Plugin.php',
     'MagicLinks\\Resolver\\MagicLinksRouter' => $baseDir . '/includes/Resolver/MagicLinksRouter.php',
     'MagicLinks\\Utils\\MagicLink' => $baseDir . '/includes/Utils/MagicLink.php',
 );

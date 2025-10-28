@@ -1,81 +1,57 @@
 <?php
-namespace MagicLinks\Resolver;
-
-use MagicLinks\Admin\MagicLinksCPT;
-
 if (!defined('ABSPATH'))
     exit;
 
-final class MagicLinksRouter
+class ML_MagicLinksRouter
 {
-    public function hook(): void
+
+    public function hook()
     {
-        add_action('template_redirect', [$this, 'maybe_redirect']);
+        // Captura token desde query o cookie y redirige si el Magic Link lo define
+        add_action('template_redirect', array($this, 'maybe_route'), 1);
     }
 
-    public function maybe_redirect(): void
+    public function maybe_route()
     {
-        // Acepta ffq_tk (nuevo) o ffq_token (compat)
-        $raw_token = $_GET['ffq_tk'] ?? $_GET['ffq_token'] ?? null;
-        if ($raw_token === null)
-            return;
+        $token = '';
+        if (isset($_GET['mltk'])) {
+            $token = sanitize_text_field($_GET['mltk']);
+        } elseif (isset($_COOKIE['mltk'])) {
+            $token = sanitize_text_field($_COOKIE['mltk']);
+        }
 
-        $token = sanitize_text_field(wp_unslash((string) $raw_token));
         if ($token === '')
             return;
 
-        $q = new \WP_Query([
-            'post_type' => MagicLinksCPT::TYPE,
-            'post_status' => 'publish',
-            'meta_key' => MagicLinksCPT::META_TOKEN,
-            'meta_value' => $token,
-            'posts_per_page' => 1,
-            'no_found_rows' => true,
-            'fields' => 'ids',
-        ]);
-        $post_id = (int) ($q->posts[0] ?? 0);
-        if (!$post_id)
+        $post = ml_find_magic_link_by_token($token);
+        if (!$post)
             return;
 
-        $base_url = (string) get_post_meta($post_id, MagicLinksCPT::META_REDIRECT, true);
-        if ($base_url === '')
-            return;
-
-        // Cookie del token
-        $cookie_name = apply_filters('magic/token_cookie_name', 'magic_tk');
-        $cookie_life = (int) apply_filters('magic/token_cookie_lifetime', DAY_IN_SECONDS * 7);
-        $cookie_path = apply_filters('magic/token_cookie_path', '/');
-        $cookie_domain = apply_filters('magic/token_cookie_domain', '');
-        $cookie_secure = is_ssl();
-        $cookie_http = (bool) apply_filters('magic/token_cookie_httponly', false);
-        $cookie_same = apply_filters('magic/token_cookie_samesite', 'Lax');
-
-        if (!isset($_COOKIE[$cookie_name]) || $_COOKIE[$cookie_name] !== $token) {
-            @setcookie($cookie_name, $token, [
-                'expires' => time() + max(0, $cookie_life),
-                'path' => (string) $cookie_path,
-                'domain' => $cookie_domain ?: '',
-                'secure' => (bool) $cookie_secure,
-                'httponly' => (bool) $cookie_http,
-                'samesite' => (string) $cookie_same
-            ]);
-            $_COOKIE[$cookie_name] = $token;
+        // Guarda cookie para mantener acceso
+        $ttl = apply_filters('ml_token_cookie_ttl', 60 * 60 * 24 * 30); // 30 días
+        $path = defined('COOKIEPATH') ? COOKIEPATH : '/';
+        setcookie('mltk', $token, time() + $ttl, $path, COOKIE_DOMAIN, is_ssl(), true);
+        if (defined('SITECOOKIEPATH') && SITECOOKIEPATH !== $path) {
+            setcookie('mltk', $token, time() + $ttl, SITECOOKIEPATH, COOKIE_DOMAIN, is_ssl(), true);
         }
 
-        // Construcción destino (por defecto NO expone tk)
-        $append_tk = (bool) apply_filters('magic/append_tk_to_destination', false);
-        $destination_url = $append_tk ? add_query_arg('tk', rawurlencode($token), $base_url) : $base_url;
-
-        $host = wp_parse_url($destination_url, PHP_URL_HOST);
-        add_filter('allowed_redirect_hosts', function ($hosts) use ($host) {
-            if ($host && !in_array($host, (array) $hosts, true))
-                $hosts[] = $host;
-            return $hosts;
-        });
-
-        do_action('magic/redirect', $base_url, $token, $destination_url);
-
-        wp_safe_redirect($destination_url, 302);
-        exit;
+        // Si este request vino apuntando al Magic Link "público", envía a su redirect.
+        $redirect = get_post_meta($post->ID, '_magic_redirect', true);
+        if ($redirect) {
+            $append = isset($_GET['ml_append']) && $_GET['ml_append'] === '1';
+            if ($append) {
+                $redirect = ml_add_query_arg_preserving($redirect, array('mltk' => $token));
+            }
+            // Si es externo, wp_safe_redirect necesitaría permitir el host.
+            $dest_host = parse_url($redirect, PHP_URL_HOST);
+            if ($dest_host) {
+                add_filter('allowed_redirect_hosts', 'ml_allow_host_' . md5($dest_host));
+                if (!function_exists('ml_allow_host_' . md5($dest_host))) {
+                    eval ('function ml_allow_host_' . md5($dest_host) . '($hosts){ $hosts[] = "' . esc_js($dest_host) . '"; return array_unique($hosts); }');
+                }
+            }
+            wp_safe_redirect($redirect);
+            exit;
+        }
     }
 }

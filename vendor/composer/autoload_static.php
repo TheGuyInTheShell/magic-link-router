@@ -6,10 +6,6 @@ namespace Composer\Autoload;
 
 class ComposerStaticInitb3f8d596437d5611ea34320e65b365f5
 {
-    public static $files = array (
-        '7b9188676f9de361078a23ba0c1335e2' => __DIR__ . '/../..' . '/includes/Shortcodes/SecureAccess.php',
-    );
-
     public static $prefixLengthsPsr4 = array (
         'M' => 
         array (
@@ -27,6 +23,7 @@ class ComposerStaticInitb3f8d596437d5611ea34320e65b365f5
     public static $classMap = array (
         'Composer\\InstalledVersions' => __DIR__ . '/..' . '/composer/InstalledVersions.php',
         'MagicLinks\\Admin\\MagicLinksCPT' => __DIR__ . '/../..' . '/includes/Admin/MagicLinksCPT.php',
+        'MagicLinks\\Plugin' => __DIR__ . '/../..' . '/includes/Plugin.php',
         'MagicLinks\\Resolver\\MagicLinksRouter' => __DIR__ . '/../..' . '/includes/Resolver/MagicLinksRouter.php',
         'MagicLinks\\Utils\\MagicLink' => __DIR__ . '/../..' . '/includes/Utils/MagicLink.php',
     );

@@ -1,279 +1,115 @@
 <?php
-namespace MagicLinks\Admin;
-
 if (!defined('ABSPATH'))
     exit;
 
-final class MagicLinksCPT
+class ML_Admin_MagicLinksCPT
 {
-    public const TYPE = 'magic_link';
-    public const META_TOKEN = '_magic_token';
-    public const META_USER = '_magic_user_id';
-    public const META_REDIRECT = '_magic_redirect_url';
-    public const META_PAYLOAD = '_magic_payload_kv'; // JSON: [{k:"",v:""}]
 
-    public function register(): void
+    public function register()
     {
-        $cap = apply_filters('magic/admin/capability', 'edit_pages');
+        $labels = array(
+            'name' => _x('Magic Links', 'post type general name', 'magic-links'),
+            'singular_name' => _x('Magic Link', 'post type singular name', 'magic-links'),
+            'menu_name' => _x('Magic Links', 'admin menu', 'magic-links'),
+            'name_admin_bar' => _x('Magic Link', 'add new on admin bar', 'magic-links'),
+            'add_new' => _x('Añadir nuevo', 'magic_link', 'magic-links'),
+            'add_new_item' => __('Añadir Magic Link', 'magic-links'),
+            'new_item' => __('Nuevo Magic Link', 'magic-links'),
+            'edit_item' => __('Editar Magic Link', 'magic-links'),
+            'view_item' => __('Ver Magic Link', 'magic-links'),
+            'all_items' => __('Todos los Magic Links', 'magic-links'),
+            'search_items' => __('Buscar Magic Links', 'magic-links'),
+            'not_found' => __('No encontrado.', 'magic-links'),
+            'not_found_in_trash' => __('No encontrado en la papelera.', 'magic-links'),
+        );
 
-        register_post_type(self::TYPE, [
-            'label' => __('Magic Links', 'magic-links'),
-            'labels' => [
-                'name' => __('Magic Links', 'magic-links'),
-                'singular_name' => __('Magic Link', 'magic-links'),
-                'add_new_item' => __('Crear Magic Link', 'magic-links'),
-                'edit_item' => __('Editar Magic Link', 'magic-links'),
-            ],
+        $args = array(
+            'labels' => $labels,
             'public' => false,
+            'exclude_from_search' => true,
+            'publicly_queryable' => false,
             'show_ui' => true,
-            'menu_icon' => 'dashicons-admin-links',
-            'supports' => ['title'],
-            'map_meta_cap' => true,
             'show_in_menu' => true,
-            'capability_type' => 'page',
-        ]);
+            'show_in_admin_bar' => true,
+            'show_in_nav_menus' => false,
+            'show_in_rest' => true,      // déjalo en true si usas Gutenberg/REST
+            'menu_position' => 25,
+            'menu_icon' => 'dashicons-admin-links',
+            'hierarchical' => false,
+            'supports' => array('title'),
+            'has_archive' => false,
+            'map_meta_cap' => true,
+            'capability_type' => 'post'
+        );
 
-        add_action('add_meta_boxes', function () {
-            add_meta_box('magic_link_fields', __('Datos del Magic Link', 'magic-links'), [$this, 'metabox'], self::TYPE, 'normal');
-        });
+        register_post_type('magic_link', $args);
 
-        add_action('save_post_' . self::TYPE, [$this, 'save'], 10, 2);
+        // Metaboxes simples (token, usuario, redirect, payload)
+        add_action('add_meta_boxes', array($this, 'add_meta_boxes'));
+        add_action('save_post_magic_link', array($this, 'save_meta'), 10, 2);
 
-        add_filter('manage_' . self::TYPE . '_posts_columns', function ($cols) {
-            $cols['magic_token'] = __('Token', 'magic-links');
-            $cols['magic_redirect'] = __('Redirección', 'magic-links');
-            $cols['magic_user'] = __('Usuario', 'magic-links');
-            return $cols;
-        });
-        add_action('manage_' . self::TYPE . '_posts_custom_column', function ($col, $post_id) {
-            if ($col === 'magic_token') {
-                echo esc_html(get_post_meta($post_id, self::META_TOKEN, true));
-            } elseif ($col === 'magic_redirect') {
-                $url = get_post_meta($post_id, self::META_REDIRECT, true);
-                echo $url ? '<code>' . esc_html($url) . '</code>' : '—';
-            } elseif ($col === 'magic_user') {
-                $uid = (int) get_post_meta($post_id, self::META_USER, true);
-                if ($uid) {
-                    $u = get_user_by('id', $uid);
-                    echo $u ? esc_html($u->display_name . " (#{$u->ID})") : $uid;
-                } else {
-                    echo '—';
-                }
-            }
-        }, 10, 2);
+        // Columnas personalizadas en listado
+        add_filter('manage_magic_link_posts_columns', array($this, 'columns'));
+        add_action('manage_magic_link_posts_custom_column', array($this, 'column_content'), 10, 2);
     }
 
-    public function metabox(\WP_Post $post): void
+    public function add_meta_boxes()
     {
-        $token = get_post_meta($post->ID, self::META_TOKEN, true) ?: $this->maybe_generate_token($post->ID);
-        $redirect = get_post_meta($post->ID, self::META_REDIRECT, true) ?: '';
-        $user_id = (int) get_post_meta($post->ID, self::META_USER, true) ?: 0;
-
-        $payload_raw = get_post_meta($post->ID, self::META_PAYLOAD, true);
-        $pairs = [];
-        if ($payload_raw) {
-            $dec = json_decode((string) $payload_raw, true);
-            if (json_last_error() === JSON_ERROR_NONE && is_array($dec)) {
-                $pairs = array_values(array_filter(array_map(function ($row) {
-                    $k = isset($row['k']) ? (string) $row['k'] : '';
-                    $v = isset($row['v']) ? (string) $row['v'] : '';
-                    return ($k !== '' || $v !== '') ? ['k' => $k, 'v' => $v] : null;
-                }, $dec)));
-            }
-        }
-        if (!$pairs)
-            $pairs = [['k' => '', 'v' => '']];
-
-        wp_nonce_field('magic_link_save', '_magic_link_nonce');
-
-        // URL pública (home + ?ffq_tk=)
-        $share_url = add_query_arg('ffq_tk', rawurlencode($token), home_url('/'));
-        $preview = $redirect ? $redirect : '';
-
-        $is_admin = current_user_can('manage_options');
-        $current = wp_get_current_user();
-        if (!$is_admin && $user_id <= 0 && $current && $current->ID) {
-            $user_id = (int) $current->ID; // autoselección para editores
-        }
-        ?>
-        <style>
-            .magic-kv-grid {
-                display: grid;
-                grid-template-columns: 1fr 1fr auto;
-                gap: .5rem;
-                align-items: center;
-            }
-
-            .magic-kv-grid .col-head {
-                font-weight: 600;
-            }
-        </style>
-
-        <p>
-            <label><strong><?php _e('Token único', 'magic-links'); ?></strong></label><br>
-            <input type="text" class="regular-text" readonly value="<?php echo esc_attr($token); ?>">
-        </p>
-
-        <p>
-            <label><strong><?php _e('URL pública del Magic Link', 'magic-links'); ?></strong></label><br>
-            <input type="url" class="large-text code" readonly value="<?php echo esc_attr($share_url); ?>">
-            <small><?php _e('Comparte esta URL. Guardaremos el token en una cookie y redirigiremos al destino.', 'magic-links'); ?></small>
-        </p>
-
-        <hr>
-
-        <p>
-            <label
-                for="magic_redirect_url"><strong><?php _e('URL de redirección (destino)', 'magic-links'); ?></strong></label><br>
-            <input type="url" id="magic_redirect_url" name="magic_redirect_url" class="large-text"
-                placeholder="https://example.com/modulo-cotizaciones" value="<?php echo esc_attr($redirect); ?>">
-        </p>
-
-        <?php if ($preview): ?>
-            <p>
-                <label><strong><?php _e('Vista previa de destino', 'magic-links'); ?></strong></label><br>
-                <input type="url" class="large-text code" readonly value="<?php echo esc_attr($preview); ?>">
-            </p>
-        <?php endif; ?>
-
-        <hr>
-
-        <p>
-            <label for="magic_user_id"><strong><?php _e('Usuario asociado', 'magic-links'); ?></strong></label><br>
-            <?php if ($is_admin): ?>
-                <?php
-                wp_dropdown_users([
-                    'name' => 'magic_user_id',
-                    'selected' => $user_id,
-                    'show_option_none' => __('— Sin usuario —', 'magic-links'),
-                    'orderby' => 'display_name',
-                    'who' => '',
-                    'class' => 'regular-text',
-                ]);
-                ?>
-                <small><?php _e('Como administrador puedes seleccionar cualquier usuario.', 'magic-links'); ?></small>
-            <?php else: ?>
-                <input type="hidden" name="magic_user_id" value="<?php echo (int) $user_id; ?>">
-                <input type="text" class="regular-text" readonly
-                    value="<?php echo $user_id ? esc_attr(get_userdata($user_id)->display_name . " (#{$user_id})") : __('— Sin usuario —', 'magic-links'); ?>">
-                <small><?php _e('Como editor se asignará automáticamente tu usuario.', 'magic-links'); ?></small>
-            <?php endif; ?>
-        </p>
-
-        <hr>
-
-        <p><strong><?php _e('Payload (pares clave/valor)', 'magic-links'); ?></strong></p>
-        <div class="magic-kv-grid">
-            <div class="col-head"><?php _e('Clave', 'magic-links'); ?></div>
-            <div class="col-head"><?php _e('Valor', 'magic-links'); ?></div>
-            <div></div>
-
-            <div id="magic_kv_rows">
-                <?php foreach ($pairs as $i => $row): ?>
-                    <div class="magic-kv-grid__row" style="display:contents">
-                        <input type="text" name="magic_kv_k[]" value="<?php echo esc_attr($row['k']); ?>">
-                        <input type="text" name="magic_kv_v[]" value="<?php echo esc_attr($row['v']); ?>">
-                        <button class="button-link delete-kv" type="button">✕</button>
-                    </div>
-                <?php endforeach; ?>
-            </div>
-
-            <div style="grid-column:1/-1">
-                <button class="button" type="button" id="add_magic_kv"><?php _e('Añadir fila', 'magic-links'); ?></button>
-            </div>
-        </div>
-
-        <script>
-            (function () {
-                const wrap = document.getElementById('magic_kv_rows');
-                const add = document.getElementById('add_magic_kv');
-                if (!wrap || !add) return;
-
-                function rowTemplate(k = '', v = '') {
-                    const tpl = document.createElement('template');
-                    tpl.innerHTML = `
-                        <div class="magic-kv-grid__row" style="display:contents">
-                            <input type="text" name="magic_kv_k[]" value="${k.replace(/"/g, '&quot;')}">
-                            <input type="text" name="magic_kv_v[]" value="${v.replace(/"/g, '&quot;')}">
-                            <button class="button-link delete-kv" type="button">✕</button>
-                        </div>`;
-                    return tpl.content.firstElementChild;
-                }
-
-                add.addEventListener('click', () => {
-                    wrap.appendChild(rowTemplate());
-                });
-                wrap.addEventListener('click', (e) => {
-                    const btn = e.target.closest('.delete-kv');
-                    if (!btn) return;
-                    const row = btn.parentElement;
-                    if (row) row.remove();
-                });
-            })();
-        </script>
-        <?php
+        add_meta_box('ml_meta', __('Datos del Magic Link', 'magic-links'), array($this, 'render_meta'), 'magic_link', 'normal', 'default');
     }
 
-    public function save(int $post_id, \WP_Post $post): void
+    public function render_meta($post)
     {
-        if (!isset($_POST['_magic_link_nonce']) || !wp_verify_nonce($_POST['_magic_link_nonce'], 'magic_link_save'))
+        wp_nonce_field('ml_meta_nonce', 'ml_meta_nonce');
+        $token = get_post_meta($post->ID, '_magic_token', true);
+        $user_id = get_post_meta($post->ID, '_magic_user_id', true);
+        $redirect = get_post_meta($post->ID, '_magic_redirect', true);
+        $payload = get_post_meta($post->ID, '_magic_payload', true);
+
+        echo '<p><label><strong>Token:</strong><br><input type="text" name="ml_token" value="' . esc_attr($token) . '" class="widefat"></label></p>';
+        echo '<p><label><strong>User ID (opcional):</strong><br><input type="number" name="ml_user_id" value="' . esc_attr($user_id) . '" class="widefat"></label></p>';
+        echo '<p><label><strong>Redirect URL:</strong><br><input type="text" name="ml_redirect" value="' . esc_attr($redirect) . '" class="widefat" placeholder="https://..."></label></p>';
+        echo '<p><label><strong>Payload (JSON opcional):</strong><br><textarea name="ml_payload" class="widefat" rows="5">' . esc_textarea($payload) . '</textarea></label></p>';
+    }
+
+    public function save_meta($post_id, $post)
+    {
+        if (!isset($_POST['ml_meta_nonce']) || !wp_verify_nonce($_POST['ml_meta_nonce'], 'ml_meta_nonce'))
             return;
         if (defined('DOING_AUTOSAVE') && DOING_AUTOSAVE)
             return;
         if (!current_user_can('edit_post', $post_id))
             return;
 
-        // Token ensure
-        $token = get_post_meta($post_id, self::META_TOKEN, true);
-        if (!$token) {
-            $token = $this->generate_token();
-            update_post_meta($post_id, self::META_TOKEN, $token);
-        }
+        $token = isset($_POST['ml_token']) ? sanitize_text_field($_POST['ml_token']) : '';
+        $user_id = isset($_POST['ml_user_id']) ? intval($_POST['ml_user_id']) : '';
+        $redirect = isset($_POST['ml_redirect']) ? esc_url_raw($_POST['ml_redirect']) : '';
+        $payload = isset($_POST['ml_payload']) ? wp_kses_post($_POST['ml_payload']) : '';
 
-        // Redirect
-        $redirect_url = isset($_POST['magic_redirect_url']) ? esc_url_raw(wp_unslash($_POST['magic_redirect_url'])) : '';
-        update_post_meta($post_id, self::META_REDIRECT, $redirect_url);
-
-        // User (admin selector; editor auto)
-        $is_admin = current_user_can('manage_options');
-        $user_id = 0;
-        if ($is_admin) {
-            $user_id = isset($_POST['magic_user_id']) ? (int) $_POST['magic_user_id'] : 0;
-        } else {
-            $current = wp_get_current_user();
-            $user_id = $current && $current->ID ? (int) $current->ID : 0;
-        }
-        update_post_meta($post_id, self::META_USER, $user_id);
-
-        // Payload KV
-        $keys = isset($_POST['magic_kv_k']) && is_array($_POST['magic_kv_k']) ? array_map('sanitize_text_field', wp_unslash($_POST['magic_kv_k'])) : [];
-        $vals = isset($_POST['magic_kv_v']) && is_array($_POST['magic_kv_v']) ? array_map('sanitize_text_field', wp_unslash($_POST['magic_kv_v'])) : [];
-        $pairs = [];
-        $n = max(count($keys), count($vals));
-        for ($i = 0; $i < $n; $i++) {
-            $k = $keys[$i] ?? '';
-            $v = $vals[$i] ?? '';
-            if ($k === '' && $v === '')
-                continue;
-            $pairs[] = ['k' => (string) $k, 'v' => (string) $v];
-        }
-        update_post_meta($post_id, self::META_PAYLOAD, wp_json_encode($pairs));
-
-        do_action('magic/link/saved', $post_id, ['user_id' => $user_id, 'redirect' => $redirect_url, 'pairs' => $pairs]);
+        update_post_meta($post_id, '_magic_token', $token);
+        update_post_meta($post_id, '_magic_user_id', $user_id);
+        update_post_meta($post_id, '_magic_redirect', $redirect);
+        update_post_meta($post_id, '_magic_payload', $payload);
     }
 
-    private function maybe_generate_token(int $post_id): string
+    public function columns($cols)
     {
-        $t = get_post_meta($post_id, self::META_TOKEN, true);
-        if (!$t) {
-            $t = $this->generate_token();
-            update_post_meta($post_id, self::META_TOKEN, $t);
-        }
-        return $t;
+        $cols['ml_token'] = __('Token', 'magic-links');
+        $cols['ml_redirect'] = __('Redirect', 'magic-links');
+        $cols['ml_user'] = __('User ID', 'magic-links');
+        return $cols;
     }
 
-    private function generate_token(): string
+    public function column_content($col, $post_id)
     {
-        return wp_generate_password(20, false, false);
+        if ($col === 'ml_token') {
+            echo esc_html(get_post_meta($post_id, '_magic_token', true));
+        } elseif ($col === 'ml_redirect') {
+            $u = get_post_meta($post_id, '_magic_redirect', true);
+            echo $u ? '<a href="' . esc_url($u) . '" target="_blank" rel="noopener">' . esc_html($u) . '</a>' : '—';
+        } elseif ($col === 'ml_user') {
+            $uid = get_post_meta($post_id, '_magic_user_id', true);
+            echo $uid ? intval($uid) : '—';
+        }
     }
 }
