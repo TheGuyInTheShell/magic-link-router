@@ -44,11 +44,9 @@ class ML_Admin_MagicLinksCPT
 
         register_post_type('magic_link', $args);
 
-        // Metaboxes y guardado
         add_action('add_meta_boxes', array($this, 'add_meta_boxes'));
         add_action('save_post_magic_link', array($this, 'save_meta'), 10, 2);
 
-        // Columnas personalizadas en listado
         add_filter('manage_magic_link_posts_columns', array($this, 'columns'));
         add_action('manage_magic_link_posts_custom_column', array($this, 'column_content'), 10, 2);
     }
@@ -67,21 +65,39 @@ class ML_Admin_MagicLinksCPT
         $redirect = get_post_meta($post->ID, '_magic_redirect', true);
         $exp_ts = function_exists('ml_get_expiration') ? ml_get_expiration($post->ID) : 0;
 
-        // === LÍMITES VIGENCIA (días) ===
+        // LÍMITES VIGENCIA (días)
         $min_days = intval(apply_filters('ml_expiration_min_days', 1));
         $max_days = intval(apply_filters('ml_expiration_max_days', 365));
         $def_days = intval(apply_filters('ml_expiration_default_days', 30));
 
-        // === SELECTOR DE USUARIO (Editor -> su usuario; Admin -> todos) ===
+        // ====== TOKEN (con autogeneración + previsualización) ======
+        $param_name = function_exists('ml_token_param_name') ? ml_token_param_name() : 'mltk';
+        $preview_url = (function_exists('ml_build_token_url') && !empty($token))
+            ? ml_build_token_url($token, $post)
+            : add_query_arg(array($param_name => ''), (function_exists('ml_preview_base_url') ? ml_preview_base_url($post) : home_url('/')));
+
+        echo '<p><strong>Token</strong></p>';
+        echo '<div style="display:flex; gap:8px; align-items:center;">';
+        echo '  <input type="text" name="ml_token" id="ml_token" value="' . esc_attr($token) . '" class="regular-text" placeholder="se autogenerará si lo dejas vacío">';
+        echo '  <button type="button" class="button" id="ml-generate-token">' . esc_html__('Generar', 'magic-links') . '</button>';
+        echo '  <button type="button" class="button" id="ml-copy-token">' . esc_html__('Copiar', 'magic-links') . '</button>';
+        echo '</div>';
+
+        echo '<p style="margin-top:8px;"><strong>' . esc_html__('Enlace rápido (página principal + token)', 'magic-links') . '</strong></p>';
+        echo '<div style="display:flex; gap:8px; align-items:center;">';
+        echo '  <input type="text" id="ml_token_preview" class="widefat" value="' . esc_attr($preview_url) . '" readonly>';
+        echo '  <button type="button" class="button" id="ml-copy-link">' . esc_html__('Copiar enlace', 'magic-links') . '</button>';
+        echo '  <a href="' . esc_url($preview_url) . '" target="_blank" class="button button-secondary" id="ml-open-link">' . esc_html__('Abrir', 'magic-links') . '</a>';
+        echo '</div>';
+        echo '<small>' . sprintf(esc_html__('El parámetro del token es "%s". Puedes cambiarlo con el filtro %s.', 'magic-links'), esc_html($param_name), '<code>ml_token_param</code>') . '</small>';
+
+        // ====== SELECTOR DE USUARIO (Admin → todos; Editor → propio) ======
         $current_uid = get_current_user_id();
-        $is_admin = current_user_can('manage_options'); // admins típicamente tienen esta cap
+        $is_admin = current_user_can('manage_options');
         $selected_uid = $user_id ? intval($user_id) : $current_uid;
 
-        echo '<p><label><strong>Token:</strong><br><input type="text" name="ml_token" value="' . esc_attr($token) . '" class="widefat"></label></p>';
-
-        echo '<p><label><strong>Usuario asignado</strong><br>';
+        echo '<hr><p><label><strong>Usuario asignado</strong><br>';
         if ($is_admin) {
-            // Admin: lista de todos los usuarios (puedes filtrar los args)
             $user_args = apply_filters('ml_user_selector_args', array(
                 'orderby' => 'display_name',
                 'order' => 'ASC',
@@ -97,7 +113,6 @@ class ML_Admin_MagicLinksCPT
             echo '</select>';
             echo '<small>' . esc_html__('Como administrador, puedes asignar cualquier usuario.', 'magic-links') . '</small>';
         } else {
-            // Editor (o rol no admin): sólo su usuario, y se envía oculto para guardado
             $u = get_user_by('id', $current_uid);
             $label = $u ? ($u->display_name ? $u->display_name : $u->user_login) : ('ID ' . $current_uid);
             echo '<select class="widefat" disabled="disabled"><option>' . esc_html($label) . ' (ID ' . intval($current_uid) . ')</option></select>';
@@ -106,9 +121,10 @@ class ML_Admin_MagicLinksCPT
         }
         echo '</label></p>';
 
+        // ====== Redirect URL ======
         echo '<p><label><strong>Redirect URL:</strong><br><input type="text" name="ml_redirect" value="' . esc_attr($redirect) . '" class="widefat" placeholder="https://..."></label></p>';
 
-        // === DATOS EXTRAS (clave|valor) en tabla, mínimo 2 filas ===
+        // ====== DATOS EXTRAS (clave|valor) ======
         $extras = get_post_meta($post->ID, '_magic_extras', true);
         if (!is_array($extras))
             $extras = array();
@@ -116,25 +132,14 @@ class ML_Admin_MagicLinksCPT
         if ($min_rows < 2)
             $min_rows = 2;
 
-        // Normaliza estructura a array de arrays con keys 'k' y 'v'
         $norm = array();
         foreach ($extras as $row) {
-            if (is_array($row)) {
-                $k = isset($row['k']) ? $row['k'] : '';
-                $v = isset($row['v']) ? $row['v'] : '';
-            } elseif (is_string($row)) {
-                // compat: si alguien guardó como string, ignora
-                $k = '';
-                $v = '';
-            } else {
-                $k = '';
-                $v = '';
-            }
+            $k = (is_array($row) && isset($row['k'])) ? $row['k'] : '';
+            $v = (is_array($row) && isset($row['v'])) ? $row['v'] : '';
             $norm[] = array('k' => $k, 'v' => $v);
         }
-        while (count($norm) < $min_rows) {
+        while (count($norm) < $min_rows)
             $norm[] = array('k' => '', 'v' => '');
-        }
 
         echo '<hr>';
         echo '<p><strong>' . esc_html__('Datos extras', 'magic-links') . '</strong></p>';
@@ -154,10 +159,11 @@ class ML_Admin_MagicLinksCPT
         echo '<tfoot><tr><td colspan="3"><button type="button" class="button button-secondary" id="ml-add-row">+ ' . esc_html__('Añadir fila', 'magic-links') . '</button></td></tr></tfoot>';
         echo '</table>';
 
-        // === VENCIMIENTO (días) ===
+        // ====== VENCIMIENTO (días) ======
         $current_days = '';
         if ($exp_ts) {
-            $current_days = ceil(max(0, ($exp_ts - (function_exists('ml_now') ? ml_now() : time())) / DAY_IN_SECONDS));
+            $now_calc = function_exists('ml_now') ? ml_now() : time();
+            $current_days = ceil(max(0, ($exp_ts - $now_calc) / DAY_IN_SECONDS));
         }
         echo '<hr>';
         echo '<p><strong>Vencimiento</strong></p>';
@@ -169,12 +175,90 @@ class ML_Admin_MagicLinksCPT
             echo '<p><em>No hay vencimiento establecido aún; se calculará al guardar.</em></p>';
         }
 
-        // === JS mínimo para añadir/eliminar filas ===
+        // ====== JS (generar token, copiar, actualizar preview, CRUD filas) ======
         ?>
                 <script>
                 (function(){
+                    function buildPreview(baseUrl, paramName, token) {
+                        try {
+                            var url = new URL(baseUrl, window.location.origin);
+                            if (token) { url.searchParams.set(paramName, token); } else { url.searchParams.delete(paramName); }
+                            return url.toString();
+                        } catch(e) {
+                            // Fallback simple
+                            if (!baseUrl) return '';
+                            var sep = (baseUrl.indexOf('?') === -1) ? '?' : '&';
+                            return token ? (baseUrl + sep + encodeURIComponent(paramName) + '=' + encodeURIComponent(token)) : baseUrl;
+                        }
+                    }
+
+                    var tokenInput = document.getElementById('ml_token');
+                    var genBtn     = document.getElementById('ml-generate-token');
+                    var copyBtn    = document.getElementById('ml-copy-token');
+                    var linkInput  = document.getElementById('ml_token_preview');
+                    var copyLink   = document.getElementById('ml-copy-link');
+                    var openLink   = document.getElementById('ml-open-link');
+
+                    var paramName  = <?php echo json_encode($param_name); ?>;
+                    var baseUrl    = <?php echo json_encode(function_exists('ml_preview_base_url') ? ml_preview_base_url($post) : home_url('/')); ?>;
+
+                    function updatePreview() {
+                        var t = tokenInput.value.trim();
+                        var u = buildPreview(baseUrl, paramName, t);
+                        linkInput.value = u;
+                        if (openLink) openLink.href = u;
+                    }
+
+                    if (tokenInput) {
+                        tokenInput.addEventListener('input', updatePreview);
+                    }
+
+                    if (genBtn) {
+                        genBtn.addEventListener('click', function(e){
+                            e.preventDefault();
+                            // Generar 16 bytes -> 32 chars hex
+                            var token = '';
+                            if (window.crypto && window.crypto.getRandomValues) {
+                                var arr = new Uint8Array(16);
+                                window.crypto.getRandomValues(arr);
+                                token = Array.from(arr).map(function(b){ return b.toString(16).padStart(2, '0'); }).join('');
+                            } else {
+                                // Fallback simple: timestamp + random
+                                token = (Date.now().toString(16) + Math.random().toString(16).slice(2)).slice(0,32);
+                            }
+                            tokenInput.value = token;
+                            updatePreview();
+                        });
+                    }
+
+                    function copyText(txt) {
+                        if (navigator.clipboard && navigator.clipboard.writeText) {
+                            navigator.clipboard.writeText(txt);
+                        } else {
+                            var ta = document.createElement('textarea');
+                            ta.value = txt; document.body.appendChild(ta);
+                            ta.select(); try { document.execCommand('copy'); } catch(e){}
+                            document.body.removeChild(ta);
+                        }
+                    }
+
+                    if (copyBtn && tokenInput) {
+                        copyBtn.addEventListener('click', function(e){
+                            e.preventDefault();
+                            copyText(tokenInput.value || '');
+                        });
+                    }
+                    if (copyLink && linkInput) {
+                        copyLink.addEventListener('click', function(e){
+                            e.preventDefault();
+                            copyText(linkInput.value || '');
+                        });
+                    }
+
+                    // CRUD de filas (extras)
                     var addBtn = document.getElementById('ml-add-row');
                     var tbody = document.getElementById('ml-extras-body');
+                    var minRows = <?php echo (int) $min_rows; ?>;
                     if(addBtn && tbody){
                         addBtn.addEventListener('click', function(e){
                             e.preventDefault();
@@ -189,24 +273,22 @@ class ML_Admin_MagicLinksCPT
                             if(e.target && e.target.classList.contains('ml-remove-row')){
                                 e.preventDefault();
                                 var tr = e.target.closest('tr');
-                                if(tr && tbody.children.length > <?php echo (int) $min_rows; ?>){
-        tr.parentNode.removeChild(tr);
-        }
-        }
-        });
-        }
-        })();
-        </script>
-        <style>
-            #ml-extras-body td {
-                vertical-align: middle;
-            }
+                                if(tr && tbody.children.length > minRows){
+                                    tr.parentNode.removeChild(tr);
+                                }
+                            }
+                        });
+                    }
 
-            .ml-remove-row {
-                color: #b32d2e;
-            }
-        </style>
-        <?php
+                    // Inicializa preview
+                    updatePreview();
+                })();
+                </script>
+                <style>
+                    #ml-extras-body td { vertical-align: middle; }
+                    .ml-remove-row { color:#b32d2e; }
+                </style>
+                <?php
     }
 
     public function save_meta($post_id, $post)
@@ -218,22 +300,35 @@ class ML_Admin_MagicLinksCPT
         if (!current_user_can('edit_post', $post_id))
             return;
 
-        // Token
-        $token = isset($_POST['ml_token']) ? sanitize_text_field($_POST['ml_token']) : '';
-        update_post_meta($post_id, '_magic_token', $token);
+        // === Token: autogenera si está vacío; asegura unicidad si no lo está
+        $posted_token = isset($_POST['ml_token']) ? sanitize_text_field($_POST['ml_token']) : '';
+        if ($posted_token === '') {
+            $token = ml_generate_unique_token(32, 8, $post_id);
+            update_post_meta($post_id, '_magic_token', $token);
+            do_action('ml_token_generated', $post_id, $token);
+        } else {
+            if (!ml_is_token_unique($posted_token, $post_id)) {
+                $new_token = ml_generate_unique_token(32, 8, $post_id);
+                update_post_meta($post_id, '_magic_token', $new_token);
+                do_action('ml_token_collision', $post_id, $posted_token, $new_token);
+            } else {
+                update_post_meta($post_id, '_magic_token', $posted_token);
+                do_action('ml_token_saved', $post_id, $posted_token);
+            }
+        }
 
         // Redirect
         $redirect = isset($_POST['ml_redirect']) ? esc_url_raw($_POST['ml_redirect']) : '';
         update_post_meta($post_id, '_magic_redirect', $redirect);
 
-        // Usuario asignado (si no es admin, forzar al actual)
+        // Usuario asignado
         $is_admin = current_user_can('manage_options');
         $posted_uid = isset($_POST['ml_user_id']) ? intval($_POST['ml_user_id']) : 0;
         $chosen_uid = $is_admin ? $posted_uid : get_current_user_id();
         $chosen_uid = apply_filters('ml_force_user_id', $chosen_uid, $post_id, $is_admin, $posted_uid);
         update_post_meta($post_id, '_magic_user_id', intval($chosen_uid));
 
-        // Datos extras (clave|valor)
+        // Datos extras
         $keys = isset($_POST['ml_extra_key']) ? (array) $_POST['ml_extra_key'] : array();
         $vals = isset($_POST['ml_extra_value']) ? (array) $_POST['ml_extra_value'] : array();
         $extras_clean = array();
@@ -242,7 +337,7 @@ class ML_Admin_MagicLinksCPT
             $k = isset($keys[$i]) ? sanitize_text_field($keys[$i]) : '';
             $v = isset($vals[$i]) ? sanitize_text_field($vals[$i]) : '';
             if ($k === '' && $v === '')
-                continue; // omitir filas vacías
+                continue;
             $extras_clean[] = array('k' => $k, 'v' => $v);
         }
         update_post_meta($post_id, '_magic_extras', $extras_clean);
