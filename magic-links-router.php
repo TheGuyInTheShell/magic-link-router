@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Magic Links Router
  * Description: CPT + Router + Helpers + Shortcode para enlaces mágicos con token/cookie.
- * Version:     1.0.8
+ * Version:     1.0.9
  * Author:      Elieser Alvarez
  * Text Domain: magic-links
  */
