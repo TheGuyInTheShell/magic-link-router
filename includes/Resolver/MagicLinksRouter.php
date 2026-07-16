@@ -249,6 +249,7 @@ class ML_MagicLinksRouter {
         do_action('ml_before_route', $post, $token, $redirect);
         wp_safe_redirect($redirect);
         exit;
+    } 
     }
 
     /* ============
