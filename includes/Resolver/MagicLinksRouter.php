@@ -178,6 +178,7 @@ class ML_MagicLinksRouter {
             do_action('ml_on_expired', $post, $token, $now, $exp);
             if (apply_filters('ml_clear_cookie_on_expired', true, $post, $token)) {
                 $this->delete_token_cookie($param);
+                $this->delete_token_cookie($param);
             }
             $expired_redirect = apply_filters('ml_redirect_when_expired', '', $post, $token, $now, $exp);
             if (!empty($expired_redirect)) {
@@ -187,6 +188,7 @@ class ML_MagicLinksRouter {
             return;
         }
 
+        // Set cookie si procede
         // Set cookie si procede
         if (apply_filters('ml_should_set_cookie', true, $post, $token)) {
             $ttl  = apply_filters('ml_token_cookie_ttl', 60 * 60 * 24 * 30, $post, $token);
@@ -199,6 +201,7 @@ class ML_MagicLinksRouter {
         }
 
         // Destino
+        // Destino
         $redirect = get_post_meta($post->ID, '_magic_redirect', true);
         $redirect = apply_filters('ml_redirect_url', $redirect, $post, $token);
         if (empty($redirect)) {
@@ -209,9 +212,14 @@ class ML_MagicLinksRouter {
         // Anti-bucle: si ya estoy en el destino, no redirijo
         $here = $this->current_url();
         if ($this->urls_equal_ignore_query($here, $redirect)) {
+        // Anti-bucle: si ya estoy en el destino, no redirijo
+        $here = $this->current_url();
+        if ($this->urls_equal_ignore_query($here, $redirect)) {
             return;
         }
 
+        // Por defecto, sólo redirige si el token vino por QUERY (primer clic)
+        $source = (isset($_GET[$param]) && $_GET[$param] !== '') ? 'query' : 'cookie';
         // Por defecto, sólo redirige si el token vino por QUERY (primer clic)
         $source = (isset($_GET[$param]) && $_GET[$param] !== '') ? 'query' : 'cookie';
         $allow_cookie_redirect = apply_filters('ml_router_trigger_on_cookie', false, $post, $token, $here, $redirect);
@@ -220,13 +228,16 @@ class ML_MagicLinksRouter {
         }
 
         // ¿Añadir token al destino?
+        // ¿Añadir token al destino?
         $append_default = (isset($_GET['ml_append']) && $_GET['ml_append'] === '1');
         $append = apply_filters('ml_append_token_to_destination', $append_default, $post, $token, $redirect);
         if ($append) {
             $redirect = $this->add_query_arg_preserving($redirect, array($param => $token));
+            $redirect = $this->add_query_arg_preserving($redirect, array($param => $token));
         }
 
         // Permitir host externo
+        $dest_host = parse_url($this->abs_url($redirect), PHP_URL_HOST);
         $dest_host = parse_url($this->abs_url($redirect), PHP_URL_HOST);
         if ($dest_host) {
             add_filter('allowed_redirect_hosts', function ($hosts) use ($dest_host) {
