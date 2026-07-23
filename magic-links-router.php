@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Magic Links Router
  * Description: CPT + Router + Helpers + Shortcode para enlaces mágicos con token/cookie.
- * Version:     1.0.9
+ * Version:     1.1.0
  * Author:      Elieser Alvarez
  * Text Domain: magic-links
  */
@@ -16,18 +16,22 @@ define('MAGIC_LINKS_URL', plugin_dir_url(__FILE__));
 
 /**
  * Carga directa de archivos (sin Composer, sin namespaces).
- * El orden importa: Utils -> Admin(CPT) -> Resolver(Router) -> Shortcode
+ * El orden importa: Utils -> Admin(CPT) -> Resolver(Router) -> Shortcode -> Webhook
  */
 require_once MAGIC_LINKS_DIR . 'includes/Utils/MagicLink.php';
 require_once MAGIC_LINKS_DIR . 'includes/Admin/MagicLinksCPT.php';
+require_once MAGIC_LINKS_DIR . 'includes/Admin/WebhookSettings.php';
 require_once MAGIC_LINKS_DIR . 'includes/Resolver/MagicLinksRouter.php';
 require_once MAGIC_LINKS_DIR . 'includes/Shortcodes/SecureAccess.php';
+require_once MAGIC_LINKS_DIR . 'includes/Webhook/CreateMagicLink.php';
 
 /** Hooks base */
 add_action('init', 'ml_i18n', 0);
 add_action('init', 'ml_register_cpts', 0);
 add_action('init', 'ml_setup_router', 10);
 add_action('admin_menu', 'ml_ensure_cpt_menu', 99);
+add_action('rest_api_init', 'ml_setup_webhook');
+add_action('admin_menu', 'ml_setup_webhook_settings', 100);
 
 register_activation_hook(MAGIC_LINKS_FILE, 'ml_on_activate');
 register_deactivation_hook(MAGIC_LINKS_FILE, 'ml_on_deactivate');
@@ -53,6 +57,24 @@ function ml_setup_router()
     if (class_exists('ML_MagicLinksRouter')) {
         $r = new ML_MagicLinksRouter();
         $r->hook();
+    }
+}
+
+/** Webhook */
+function ml_setup_webhook()
+{
+    if (class_exists('ML_Webhook_CreateMagicLink')) {
+        $w = new ML_Webhook_CreateMagicLink();
+        $w->register();
+    }
+}
+
+/** Webhook Settings */
+function ml_setup_webhook_settings()
+{
+    if (class_exists('ML_Admin_WebhookSettings')) {
+        $s = new ML_Admin_WebhookSettings();
+        $s->register();
     }
 }
 
